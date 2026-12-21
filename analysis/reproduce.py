@@ -48,6 +48,52 @@ def report(rows, policy):
                 refresh_rollouts=sum(branch(row,policy)=='refresh' for row in rows),
                 **{k:avg(k) for k in ('success','steps','calls','cost')})
 
+def repeated_summary(rows, bowl):
+    """Table 10 counts from task input 0, including the initial prediction."""
+    keys = ('initial', 'condition', 'seed')
+    paired = group(bowl, *keys)
+    observed = group(rows, *keys)
+    if len(rows) != 16 or len(observed) != 16 or observed.keys() != paired.keys():
+        raise ValueError("Expected the 16 unique bowl cases in repeated.csv")
+    methods = ('fixed', 'single', 'repeated')
+    totals = {m: dict(successes=0, steps=0, calls=0, cost=0) for m in methods}
+    for key, (r,) in observed.items():
+        b, = paired[key]
+        if int(r['prefix_seed']) != 199100 + int(r['initial']) - 37:
+            raise ValueError("Incorrect prefix seed for %s" % (key,))
+        if int(r['design_case']) != int(key == ('39', 'MINUS_Y', '199201')):
+            raise ValueError("Incorrect design-case flag")
+        for method in methods:
+            success, steps, calls = (int(r[method + '_' + k])
+                                     for k in ('success', 'steps', 'calls'))
+            if success not in (0, 1) or not 1 <= steps <= 300 or not 1 <= calls <= (steps + 4)//5:
+                raise ValueError("Invalid episode counts for %s" % (key,))
+            if method != 'repeated':
+                # The fixed and single schedules share 25 controls and 5 calls
+                # before the one decision in bowl.csv. The extension can diverge earlier.
+                rule = 'refresh' if method == 'fixed' else 'image'
+                expected = (value(b, rule, 'success'), 25 + value(b, rule, 'steps'),
+                            5 + value(b, rule, 'calls'))
+                if (success, steps, calls) != expected:
+                    raise ValueError("Baseline differs from bowl.csv for %s" % (key,))
+            t = totals[method]
+            t['successes'] += success
+            t['steps'] += steps
+            t['calls'] += calls
+            t['cost'] += 576 * (1 - success) + steps + 5 * calls
+    out = {}
+    n = len(rows)
+    fixed = totals['fixed']
+    for method, t in totals.items():
+        out[method] = dict(
+            n=n, **t, success_pct=100*t['successes']/n, mean_steps=t['steps']/n,
+            mean_calls=t['calls']/n, mean_cost=t['cost']/n,
+            call_reduction_pct=None if method == 'fixed' else 100*(1-t['calls']/fixed['calls']),
+            cost_reduction_pct=100*(1-t['cost']/fixed['cost']),
+            step_change_pct=100*(t['steps']/fixed['steps']-1))
+    return out
+
+
 def calculate():
     bowl, drawer, dev = map(data,('bowl','drawer','development'))
     assert (len(bowl),len(drawer),len(dev)) == (16,8,108)
@@ -132,6 +178,7 @@ def calculate():
     assert panel['shared']['pairs']==8 and panel['initial']['pairs']==16
     assert abs(panel['shared']['time_saved_pct']-22.7)<0.01
     assert abs(panel['initial']['time_saved_pct']-31.9)<0.05
+    results['table10'] = repeated_summary(data('repeated'), bowl)
     return results
 
 if __name__=='__main__':
